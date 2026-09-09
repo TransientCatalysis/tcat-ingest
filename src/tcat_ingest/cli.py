@@ -151,7 +151,7 @@ INGEST = Tool(
     hashed_parameters=_ingest_hashed,
     artifact_name=_ingest_name,
     default_durability="durable",
-    notes="tcat-analysis-coox. Verifies the manifest's checksum before copying.",
+    notes="tcat-campaign-coox. Verifies the manifest's checksum before copying.",
 )
 
 
