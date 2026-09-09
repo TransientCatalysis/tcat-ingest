@@ -134,6 +134,9 @@ def _check_sha256(path: Path, expected: str) -> None:
 INGEST = Tool(
     spoke=SPOKE,
     version=__version__,
+    # The tcat-* libraries whose source is part of this tool's identity. Declared,
+    # and a test asserts the declaration covers the measured import closure.
+    libraries=("tcat_kinetics",),  # only for the shared CLI helpers in tcat_kinetics._cli
     name="tcat-ingest",
     prefix="canon",
     help="Convert a PSU CO-oxidation MS workbook export into a canonical artifact.",
