@@ -27,7 +27,7 @@ import json
 import shutil
 from pathlib import Path
 from tcat_ingest import __version__  # noqa: E402
-from tcat_analysis.sdk.contract import RunContext, Tool, ToolError, entry_point
+from tcat_tool.sdk.contract import RunContext, Tool, ToolError, entry_point
 from tcat_kinetics._cli import SPOKE, _short_name  # noqa: F401
 
 
@@ -110,7 +110,7 @@ def _ingest(ctx: RunContext) -> None:
 
 
 def _validate_or_raise(document, kind):
-    from tcat_standard import validate_dataset
+    from tcat_data import validate_dataset
 
     report = validate_dataset(document) if kind == "dataset" else None
     if report is not None and not report.ok:
