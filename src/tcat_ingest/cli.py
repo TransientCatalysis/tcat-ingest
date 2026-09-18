@@ -24,6 +24,7 @@ spoke knows: its flags, which of them enter the hash, and what to write.
 from __future__ import annotations
 import argparse
 import json
+import os
 import shutil
 from pathlib import Path
 from tcat_ingest import __version__  # noqa: E402
@@ -95,18 +96,36 @@ def _ingest(ctx: RunContext) -> None:
             f"lists {len(entries)}"
         )
     entry = entries[0]
-    if "path" not in entry:
-        raise ToolError(
-            "the file entry has no `path`; a url or lfs_oid input needs a fetch step "
-            "this spoke does not implement"
-        )
+    if "path" in entry:
+        source = (root / entry["path"]).resolve()
+        if not source.exists():
+            raise ToolError(f"{entry['path']} does not exist under {root}")
+    else:
+        # Not path-form, so the bytes are elsewhere. Fetching is automatic rather
+        # than flag-gated on purpose: a `--fetch` flag would be a new parameter,
+        # and a parameter that changes nothing about the OUTPUT must not be
+        # hashed, so declaring one would mean explaining an exception. The
+        # location is not part of this tool's identity -- `_ingest_hashed` hashes
+        # the converter, the dataset id and the source checksums, and nothing
+        # about where the bytes came from -- so a fetched run and a local run
+        # mint the same id, which is the property the whole location design rests
+        # on.
+        from tcat_tool.sdk.locate import fetch_entry
+        from tcat_data import ManifestEntry
 
-    source = (root / entry["path"]).resolve()
-    if not source.exists():
-        raise ToolError(f"{entry['path']} does not exist under {root}")
+        cache = Path(os.environ.get("TCAT_FETCH_CACHE", Path.home() / ".tcat" / "fetch"))
+        source = fetch_entry(ManifestEntry.from_dict(entry), cache=cache)
 
+    # Belt and braces on the fetched path -- fetch_entry has already verified --
+    # and the only check there is on the local path.
     _check_sha256(source, entry["sha256"])
-    shutil.copy2(source, ctx.workdir / source.name)
+    # NOT source.name: a fetched file is named by its digest, because the fetch
+    # cache is content-addressed. The artifact must list the same filename
+    # whether the bytes came from the repository or from a host.
+    from tcat_tool.sdk.locate import filename_for
+    from tcat_data import ManifestEntry as _ME
+
+    shutil.copy2(source, ctx.workdir / filename_for(_ME.from_dict(entry)))
     (ctx.workdir / "dataset.json").write_text(
         json.dumps(document, indent=2) + "\n", encoding="utf-8"
     )
