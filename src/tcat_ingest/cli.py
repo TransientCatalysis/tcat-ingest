@@ -36,7 +36,18 @@ from tcat_kinetics._cli import _short_name  # noqa: F401
 SPOKE = "tcat-ingest"
 
 
+#: The default converter: the one every artifact minted before contract 0.7.0 was
+#: hashed with, so it stays the default and those ids stay what they were.
 CONVERTER = "ms-csv"
+
+#: The converters this spoke implements, from the hub's `converters` registry.
+#: `ms-csv`: one PSU MS workbook layout, the campaign this spoke grew out of.
+#: `csv` (contract 0.7.0, tcat-ingest#9): a pass-through for a CSV that is
+#: already canonical -- a potentiostat, a flow meter, a thermocouple logger --
+#: whose header must carry every column the dataset's channels declare. Both copy
+#: the bytes verbatim after the checksum check; the registry value is hashed, so
+#: a non-MS record is no longer minted under an MS converter's name.
+CONVERTERS = ("ms-csv", "csv")
 
 
 def _ingest_name(args, _inputs) -> str:
@@ -56,8 +67,10 @@ def _ingest_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--manifest", required=True, metavar="PATH",
                    help="dataset document to ingest (the one exception to "
                         "inputs-are-ids: this is what mints the first id)")
-    p.add_argument("--converter", default=CONVERTER,
-                   help="converter name from the hub's `converters` registry")
+    p.add_argument("--converter", default=CONVERTER, choices=CONVERTERS,
+                   help="converter from the hub's `converters` registry: `ms-csv` (a PSU "
+                        "MS workbook export; the default) or `csv` (a CSV that is already "
+                        "canonical, checked against the dataset's declared channels)")
 
 
 def _ingest_hashed(args, params: dict) -> dict:
@@ -125,11 +138,40 @@ def _ingest(ctx: RunContext) -> None:
     from tcat_tool.sdk.locate import filename_for
     from tcat_data import ManifestEntry as _ME
 
+    if ctx.args.converter == "csv":
+        _check_declared_columns(source, document)
     shutil.copy2(source, ctx.workdir / filename_for(_ME.from_dict(entry)))
     (ctx.workdir / "dataset.json").write_text(
         json.dumps(document, indent=2) + "\n", encoding="utf-8"
     )
     ctx.log(f"checksum verified; copied {source.name}")
+
+
+def _check_declared_columns(source: Path, document: dict) -> None:
+    """The one check the `csv` pass-through makes beyond the checksum: every
+    column the dataset's channels declare (and every sigma column they point at)
+    is in the header. A declared channel with no column would validate as a
+    document and then fail in the first tool that read it, far from the cause."""
+    import csv
+
+    with source.open(encoding="utf-8", newline="") as fh:
+        try:
+            header = next(csv.reader(fh))
+        except StopIteration:
+            raise ToolError(f"{source.name}: empty file; the `csv` converter needs a header row")
+    present = {h.strip() for h in header}
+    channels = document.get("channels") or {}
+    wanted = list(channels) + [
+        c["uncertainty"]["column"] for c in channels.values()
+        if isinstance(c, dict) and isinstance(c.get("uncertainty"), dict)
+        and c["uncertainty"].get("column")]
+    missing = [name for name in wanted if name not in present]
+    if missing:
+        raise ToolError(
+            f"{source.name}: the dataset declares channel column(s) the header lacks: "
+            f"{', '.join(missing)}.\n  header: {', '.join(header)}\n"
+            "The `csv` converter copies bytes as they are, so the columns must already be "
+            "the ones the channels name; fix the header or the channels block.")
 
 
 def _validate_or_raise(document, kind):
@@ -162,7 +204,9 @@ INGEST = Tool(
     libraries=("tcat_kinetics",),  # only for the shared CLI helpers in tcat_kinetics._cli
     name="tcat-ingest",
     prefix="canon",
-    help="Convert a PSU CO-oxidation MS workbook export into a canonical artifact.",
+    help="Ingest a dataset's raw file into a canonical artifact through a declared "
+         "converter (`ms-csv`, a PSU MS workbook export, or `csv`, a CSV that is already "
+         "canonical), verifying the manifest's checksum first.",
     run=_ingest,
     min_inputs=0,
     max_inputs=0,
@@ -170,7 +214,8 @@ INGEST = Tool(
     hashed_parameters=_ingest_hashed,
     artifact_name=_ingest_name,
     default_durability="durable",
-    notes="tcat-campaign-coox. Verifies the manifest's checksum before copying.",
+    notes="Verifies the manifest's checksum before copying; `csv` also checks the header "
+          "against the declared channels.",
 )
 
 
