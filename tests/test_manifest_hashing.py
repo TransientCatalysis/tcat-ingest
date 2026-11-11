@@ -209,3 +209,21 @@ def test_a_param_that_shadows_a_derived_value_is_refused_by_name(tmp_path, capsy
     captured = capsys.readouterr()
     assert rc == 2 and captured.out == ""
     assert f"--param {name}" in captured.err and "--converter" in captured.err
+
+
+@pytest.mark.parametrize("layer", ["raw", "derived"])
+def test_a_manifest_that_is_not_the_canonical_layer_is_refused_by_field(tmp_path, capsys, layer):
+    """The declaration says this tool emits the canonical layer, and it writes the
+    manifest as it is: a `raw` or `derived` manifest used to become a `canon-`
+    artifact whose own record said otherwise. Gated: nothing reaches the store."""
+    manifest, doc = _spoke(tmp_path)
+    doc["layer"] = layer
+    if layer == "derived":
+        doc["calibration_ref"] = "art://cal-example-2026-01-01-abcdef"
+    manifest.write_text(json.dumps(doc, indent=2))
+    store = tmp_path / "store"
+    rc = INGEST.main(["--manifest", str(manifest), "--store", str(store), "--converter", "csv"])
+    captured = capsys.readouterr()
+    assert rc == 2 and captured.out == ""
+    assert f"layer is {layer!r}" in captured.err and "canonical" in captured.err
+    assert list(LocalStore(store).iter_ids()) == []

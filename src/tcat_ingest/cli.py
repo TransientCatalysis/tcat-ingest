@@ -179,6 +179,7 @@ def _ingest(ctx: RunContext) -> None:
     ctx.log(f"ingesting {document.get('dataset_id')} from {manifest.name}")
 
     _validate_or_raise(document, "dataset")
+    _require_canonical(document)
 
     root = manifest.parent
     while root != root.parent and not (root / ".standard-version").exists():
@@ -229,6 +230,37 @@ def _ingest(ctx: RunContext) -> None:
         json.dumps(document, indent=2) + "\n", encoding="utf-8"
     )
     ctx.log(f"checksum verified; copied {source.name}")
+
+
+#: The layer this tool emits, as the hub's declaration says (`output.layer`).
+OUTPUT_LAYER = "canonical"
+
+
+def _require_canonical(document: dict) -> None:
+    """Refuse a manifest that does not describe a canonical-layer dataset.
+
+    The document is written into the artifact as it is, and every converter here
+    copies a file that is ALREADY canonical, so the layer the manifest declares
+    is the layer the artifact claims. The declaration says this tool emits the
+    canonical layer; a manifest that says `raw` or `derived` used to be ingested
+    all the same, and the mismatch surfaced one tool later, or not at all. The
+    standard's layers name the state of the container, not of the quantity: raw
+    counts in a tidy file with units and uncertainty per channel ARE canonical.
+    """
+    layer = document.get("layer")
+    if layer == OUTPUT_LAYER:
+        return
+    why = {
+        "raw": "A raw-layer record describes an instrument file as produced; it stays in "
+               "the data spoke. If the file is already tidy, with units and uncertainty "
+               "declared per channel, it is canonical (raw QUANTITIES live in the canonical "
+               "layer): say so in the manifest.",
+        "derived": "A derived dataset is regenerable by a tool from canonical data and a "
+                   "recorded chain; it is minted by that tool, not ingested.",
+    }.get(layer, "")
+    raise ToolError(
+        f"{document.get('dataset_id')}: layer is {layer!r}, and this tool emits the "
+        f"{OUTPUT_LAYER} layer by copying a file that is already canonical. {why}".rstrip())
 
 
 def _check_declared_columns(source: Path, document: dict) -> None:

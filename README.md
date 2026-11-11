@@ -45,6 +45,12 @@ Each is a verified copy; they differ in what they check after the checksum:
 | `csv` | a CSV that is already canonical | the header carries every declared channel column |
 | `ir-spectra` | a spectral container that is already canonical (one Zarr group in one ZIP, the layout `tcat-spectra` writes) | the ZIP's CRCs; the group and array metadata; every declared channel is an array; the declared shape and quantity are the container's |
 
+Every converter copies a file that is already canonical, so the manifest must describe a
+canonical-layer dataset: `layer: raw` or `layer: derived` is refused by field. Raw
+*quantities* (counts, single-beam intensities) in a tidy file with units and uncertainty per
+channel are the canonical layer; a raw-layer record describes an instrument file that stays
+in the data spoke.
+
 `ir-spectra` reads the container's metadata with the standard library, so this tool needs
 neither numpy nor zarr; it does not decode the chunk payloads.
 
