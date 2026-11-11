@@ -41,7 +41,7 @@ SPOKE = "tcat-ingest"
 CONVERTER = "ms-csv"
 
 #: The converters this spoke implements, from the hub's `converters` registry.
-#: `ms-csv`: one PSU MS workbook layout, the campaign this spoke grew out of.
+#: `ms-csv`: one mass-spectrometer workbook layout, from the campaign this spoke grew out of.
 #: `csv` (contract 0.7.0, tcat-ingest#9): a pass-through for a CSV that is
 #: already canonical -- a potentiostat, a flow meter, a thermocouple logger --
 #: whose header must carry every column the dataset's channels declare. Both copy
