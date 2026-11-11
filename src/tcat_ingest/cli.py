@@ -1,24 +1,14 @@
-"""`tcat-ingest`: the CLI, split out of tcat_coox/tools.py on 2026-09-08 by call graph --
+"""`tcat-ingest`: the CLI, split out of a campaign's tools module on 2026-09-08 by call graph --
 every name here is reachable from this tool's registration and no other tool's.
 
-The original tools.py docstring, for the record:
+It is checked black-box against the hub's declaration:
 
----
-
-The three conforming commands this spoke provides.
-
-    tcat-ingest-coox     --manifest <dataset.json>      -> canonical artifact
-    tcat-calibrate-coox  --in RAW --in CAL              -> derived artifact
-    tcat-fit-coox        --in CONC [--in CONC ...]      -> uncertainty ensemble
-
-Each is checked black-box against the hub's declaration:
-
-    tcat-conform tcat-fit-coox --as tcat-fit
+    tcat-conform tcat-ingest --as tcat-ingest
 
 The contract obligations -- exactly one artifact id on stdout, deterministic
 ids, `--dry-run` that writes nothing, atomic commit, a provenance record -- are
 carried by the SDK's `Tool`. What is left here is the three things only this
-spoke knows: its flags, which of them enter the hash, and what to write.
+tool knows: its flags, which of them enter the hash, and what to write.
 """
 
 from __future__ import annotations
@@ -68,8 +58,9 @@ def _ingest_arguments(p: argparse.ArgumentParser) -> None:
                    help="dataset document to ingest (the one exception to "
                         "inputs-are-ids: this is what mints the first id)")
     p.add_argument("--converter", default=CONVERTER, choices=CONVERTERS,
-                   help="converter from the hub's `converters` registry: `ms-csv` (a PSU "
-                        "MS workbook export; the default) or `csv` (a CSV that is already "
+                   help="converter from the hub's `converters` registry: `ms-csv` (a "
+                        "mass-spectrometer workbook export with per-mass time stamps; "
+                        "the default) or `csv` (a CSV that is already "
                         "canonical, checked against the dataset's declared channels)")
 
 
@@ -205,8 +196,8 @@ INGEST = Tool(
     name="tcat-ingest",
     prefix="canon",
     help="Ingest a dataset's raw file into a canonical artifact through a declared "
-         "converter (`ms-csv`, a PSU MS workbook export, or `csv`, a CSV that is already "
-         "canonical), verifying the manifest's checksum first.",
+         "converter (`ms-csv`, a mass-spectrometer workbook export with per-mass time "
+         "stamps, or `csv`, a CSV that is already canonical), verifying the manifest's checksum first.",
     run=_ingest,
     min_inputs=0,
     max_inputs=0,
