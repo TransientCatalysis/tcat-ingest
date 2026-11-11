@@ -18,6 +18,36 @@ tcat-ingest --version
 tcat-conform tcat-ingest --as tcat-ingest   # the gate
 ```
 
+## What the id covers
+
+The tool writes the manifest into the artifact as `dataset.json`, so the artifact id covers
+the manifest's content: edit the protocol, the channels, the provenance or any other field
+and the next ingest mints a new id (and everything computed from the old one is, correctly,
+stale). Two things are left out on purpose, by a deny-list in `cli.py`:
+
+- the free-text `notes` (of the dataset and of a file entry) -- prose for a reader, which no
+  tool computes from. The artifact keeps the notes of the first ingest; the data spoke's
+  record is the authority for prose;
+- where a file sits (`path`, `url`, `lfs_oid`, `uri`) -- the checksum says what the bytes
+  are, so a file moved to a host is the same dataset. Its name inside the artifact is hashed.
+
+Key order and whitespace never matter. `tcat-ingest --dry-run` prints the id a manifest
+would mint without writing anything.
+
+## Converters
+
+`--converter` takes a name from the hub's `converters` registry, and the name is hashed.
+Each is a verified copy; they differ in what they check after the checksum:
+
+| converter | for | checked before copying |
+|---|---|---|
+| `ms-csv` (default) | a mass-spectrometer export with a time column per species | the checksum |
+| `csv` | a CSV that is already canonical | the header carries every declared channel column |
+| `ir-spectra` | a spectral container that is already canonical (one Zarr group in one ZIP, the layout `tcat-spectra` writes) | the ZIP's CRCs; the group and array metadata; every declared channel is an array; the declared shape and quantity are the container's |
+
+`ir-spectra` reads the container's metadata with the standard library, so this tool needs
+neither numpy nor zarr; it does not decode the chunk payloads.
+
 ## Where it came from
 
 Extracted on 2026-09-09, with its history (`git filter-repo`, so `git log --follow` reaches
