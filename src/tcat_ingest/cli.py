@@ -19,6 +19,7 @@ import shutil
 from pathlib import Path
 from tcat_ingest import __version__  # noqa: E402
 from tcat_tool.sdk.contract import RunContext, Tool, ToolError, entry_point
+from tcat_tool.sdk import short_name
 
 #: This repository, stamped into every record this tool writes (not hashed:
 #: the identity is the source digest; this says where that source lives).
@@ -77,19 +78,6 @@ ENTRY_UNHASHED = frozenset({"path", "url", "lfs_oid", "uri", "notes"})
 DERIVED = ("converter", "dataset_id", "source_sha256", "manifest")
 
 
-def _short_name(text: str) -> str:
-    """A name segment for an artifact id: lowercase, hyphenated, no run of dashes.
-
-    The id grammar allows [a-z0-9] separated by single hyphens. Dataset ids
-    usually satisfy it already; they are normalised anyway so an id is never
-    rejected for a character nobody chose deliberately. Kept here rather than
-    imported from the kinetics library: that import was the only reason this
-    tool declared the library, so every kinetics fix re-hashed every ingest.
-    """
-    cleaned = "".join(ch if ch.isalnum() else "-" for ch in text.lower())
-    return "-".join(part for part in cleaned.split("-") if part) or "artifact"
-
-
 def _ingest_name(args, _inputs) -> str:
     """Name an ingest artifact after the dataset it ingests.
 
@@ -100,7 +88,7 @@ def _ingest_name(args, _inputs) -> str:
     import json as _json
 
     document = _json.loads(Path(args.manifest).read_text(encoding="utf-8"))
-    return _short_name(document.get("dataset_id", "dataset"))
+    return short_name(document.get("dataset_id", "dataset"))
 
 
 def _ingest_arguments(p: argparse.ArgumentParser) -> None:
@@ -177,7 +165,18 @@ def _ingest_hashed(args, params: dict) -> dict:
             "and a --param of the same name would be hashed in its place while the "
             "run read the flag and the manifest. Pass --converter "
             f"{{{','.join(CONVERTERS)}}}; edit the manifest to change the rest.")
-    out = dict(params)
+    # This tool reads NO --param key: everything it hashes comes from its flags and
+    # the manifest. Any other key would be hashed and ignored -- two ids for one
+    # computation -- so it is refused by name, before an id is computed. (Its own
+    # equivalent of the SDK's `known_parameters=()`, kept so a derived name gets
+    # the explanation above instead of a bare "unknown".)
+    if params:
+        raise ToolError(
+            "--param " + ", ".join(sorted(params)) + ": tcat-ingest reads no --param key "
+            "(the converter is --converter, everything else is the manifest's), so a "
+            "value would be hashed and ignored. Refused rather than minting a new id for "
+            "an unchanged computation.")
+    out = {}
     document = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
     out["converter"] = args.converter
     out["dataset_id"] = document.get("dataset_id", "unknown")

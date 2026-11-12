@@ -227,3 +227,14 @@ def test_a_manifest_that_is_not_the_canonical_layer_is_refused_by_field(tmp_path
     assert rc == 2 and captured.out == ""
     assert f"layer is {layer!r}" in captured.err and "canonical" in captured.err
     assert list(LocalStore(store).iter_ids()) == []
+
+
+def test_any_param_key_is_refused_by_name_because_this_tool_reads_none(tmp_path, capsys):
+    """A key outside the four derived names used to be hashed and ignored: a new id
+    for an unchanged computation, every time someone mistyped a flag as a param."""
+    manifest, _ = _spoke(tmp_path)
+    rc = INGEST.main(["--manifest", str(manifest), "--store", str(tmp_path / "store"),
+                      "--converter", "csv", "--param", "convertr=ms-csv", "--dry-run"])
+    captured = capsys.readouterr()
+    assert rc == 2 and captured.out == ""
+    assert "--param convertr" in captured.err
