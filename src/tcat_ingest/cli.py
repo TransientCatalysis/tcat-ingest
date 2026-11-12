@@ -19,16 +19,17 @@ import shutil
 from pathlib import Path
 from tcat_ingest import __version__  # noqa: E402
 from tcat_tool.sdk.contract import RunContext, Tool, ToolError, entry_point
-from tcat_kinetics._cli import _short_name  # noqa: F401
 
 #: This repository, stamped into every record this tool writes (not hashed:
 #: the identity is the source digest; this says where that source lives).
 SPOKE = "tcat-ingest"
 
 
-#: The default converter: the one every artifact minted before contract 0.7.0 was
-#: hashed with, so it stays the default and those ids stay what they were.
-CONVERTER = "ms-csv"
+#: There is no default converter. `ms-csv` used to be one, so an ingest that
+#: named nothing was hashed and recorded as a mass-spectrometer workbook whatever
+#: the file was (tcat-ingest#9 found a potentiostat CSV minted that way). The
+#: converter is the claim the artifact makes about how its bytes were checked, so
+#: the caller states it.
 
 #: The converters this spoke implements, from the hub's `converters` registry.
 #: `ms-csv`: one mass-spectrometer workbook layout, from the campaign this spoke grew out of.
@@ -76,6 +77,19 @@ ENTRY_UNHASHED = frozenset({"path", "url", "lfs_oid", "uri", "notes"})
 DERIVED = ("converter", "dataset_id", "source_sha256", "manifest")
 
 
+def _short_name(text: str) -> str:
+    """A name segment for an artifact id: lowercase, hyphenated, no run of dashes.
+
+    The id grammar allows [a-z0-9] separated by single hyphens. Dataset ids
+    usually satisfy it already; they are normalised anyway so an id is never
+    rejected for a character nobody chose deliberately. Kept here rather than
+    imported from the kinetics library: that import was the only reason this
+    tool declared the library, so every kinetics fix re-hashed every ingest.
+    """
+    cleaned = "".join(ch if ch.isalnum() else "-" for ch in text.lower())
+    return "-".join(part for part in cleaned.split("-") if part) or "artifact"
+
+
 def _ingest_name(args, _inputs) -> str:
     """Name an ingest artifact after the dataset it ingests.
 
@@ -93,10 +107,10 @@ def _ingest_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--manifest", required=True, metavar="PATH",
                    help="dataset document to ingest (the one exception to "
                         "inputs-are-ids: this is what mints the first id)")
-    p.add_argument("--converter", default=CONVERTER, choices=CONVERTERS,
-                   help="converter from the hub's `converters` registry: `ms-csv` (a "
-                        "mass-spectrometer workbook export with per-mass time stamps; "
-                        "the default), `csv` (a CSV that is already "
+    p.add_argument("--converter", required=True, choices=CONVERTERS,
+                   help="REQUIRED; hashed. Converter from the hub's `converters` registry: "
+                        "`ms-csv` (a checksum-verified copy of one mass-spectrometer export "
+                        "layout, a CSV with a time column per species), `csv` (a CSV that is already "
                         "canonical, checked against the dataset's declared channels) or "
                         "`ir-spectra` (a spectral container that is already canonical: "
                         "one Zarr group in one ZIP file, checked against the dataset's "
@@ -423,13 +437,14 @@ INGEST = Tool(
     version=__version__,
     # The tcat-* libraries whose source is part of this tool's identity. Declared,
     # and a test asserts the declaration covers the measured import closure.
-    libraries=("tcat_kinetics",),  # only for the shared CLI helpers in tcat_kinetics._cli
+    libraries=(),
     name="tcat-ingest",
     prefix="canon",
-    help="Ingest a dataset's raw file into a canonical artifact through a declared "
-         "converter (`ms-csv`, a mass-spectrometer workbook export with per-mass time "
-         "stamps; `csv`, a CSV that is already canonical; or `ir-spectra`, a spectral "
-         "container that is already canonical), verifying the manifest's checksum first. "
+    help="Ingest a dataset's file into a canonical artifact through a declared converter, "
+         "named with the REQUIRED --converter (`ms-csv`, a checksum-verified copy of one "
+         "mass-spectrometer export layout; `csv`, a CSV that is already canonical; or "
+         "`ir-spectra`, a spectral container that is already canonical), verifying the "
+         "manifest's checksum first. "
          "The id covers the manifest's content: every field but its free-text `notes` "
          "and each file's location.",
     run=_ingest,

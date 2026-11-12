@@ -9,7 +9,6 @@ A **tool spoke**: one CLI, `tcat-ingest`, implementing the declared tool `tcat-i
 ```bash
 pip install "git+https://github.com/TransientCatalysis/tcat-data-standard.git@main"
 pip install "git+https://github.com/TransientCatalysis/tcat-tool-standard.git@main"   # private: token
-pip install "git+https://github.com/TransientCatalysis/tcat-kinetics.git@main"
 pip install -e ".[fit,dev]"
 ```
 
@@ -36,12 +35,14 @@ would mint without writing anything.
 
 ## Converters
 
-`--converter` takes a name from the hub's `converters` registry, and the name is hashed.
+`--converter` is required: there is no default, because the converter is the claim the
+artifact makes about how its bytes were checked. It takes a name from the hub's
+`converters` registry, and the name is hashed.
 Each is a verified copy; they differ in what they check after the checksum:
 
 | converter | for | checked before copying |
 |---|---|---|
-| `ms-csv` (default) | a mass-spectrometer export with a time column per species | the checksum |
+| `ms-csv` | one mass-spectrometer export layout: a CSV with a time column per species | the checksum (a verified copy; nothing is converted) |
 | `csv` | a CSV that is already canonical | the header carries every declared channel column |
 | `ir-spectra` | a spectral container that is already canonical (one Zarr group in one ZIP, the layout `tcat-spectra` writes) | the ZIP's CRCs; the group and array metadata; every declared channel is an array; the declared shape and quantity are the container's |
 

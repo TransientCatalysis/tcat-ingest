@@ -205,7 +205,7 @@ def test_a_param_that_shadows_a_derived_value_is_refused_by_name(tmp_path, capsy
     the run read the flag: the id said one converter and another one ran."""
     manifest, _ = _spoke(tmp_path)
     rc = INGEST.main(["--manifest", str(manifest), "--store", str(tmp_path / "store"),
-                      "--param", f"{name}=ir-spectra", "--dry-run"])
+                      "--converter", "csv", "--param", f"{name}=ir-spectra", "--dry-run"])
     captured = capsys.readouterr()
     assert rc == 2 and captured.out == ""
     assert f"--param {name}" in captured.err and "--converter" in captured.err

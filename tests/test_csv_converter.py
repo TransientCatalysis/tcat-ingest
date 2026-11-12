@@ -15,7 +15,7 @@ import pytest
 from tcat_data import ManifestEntry
 from tcat_data.schema import CURRENT_SCHEMA_VERSION
 
-from tcat_ingest.cli import CONVERTER, INGEST, _ingest_hashed
+from tcat_ingest.cli import INGEST, _ingest_hashed
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "tcat-data-standard" / "examples" / "dataset-prbs-co-ox.json"
 pytestmark = pytest.mark.skipif(not EXAMPLE.exists(), reason="data-standard examples not beside this clone")
@@ -59,15 +59,27 @@ def test_a_header_missing_a_declared_column_is_refused_by_name(tmp_path, capsys)
     assert rc == 2 and "m44_sigma" in err and "header lacks" in err
 
 
-def test_ms_csv_stays_the_default_so_existing_ids_are_unchanged(tmp_path):
-    """The converter is hashed; a changed default would re-mint every ingest."""
-    assert CONVERTER == "ms-csv"
-    manifest = _repo(tmp_path, HEADER)
+def test_an_ingest_that_names_no_converter_is_refused(tmp_path, capsys):
+    """`ms-csv` used to be the default, so an ingest that named nothing was hashed
+    and recorded as a mass-spectrometer workbook whatever the file was. Gated:
+    refused at the parser, before any id is planned or anything is written."""
+    manifest = _repo(tmp_path, HEADER + "0.0,1,0.1,2,0.1,3,0.1\n")
+    for extra in ([], ["--dry-run"]):
+        with pytest.raises(SystemExit) as stopped:
+            INGEST.main(["--manifest", str(manifest), "--store", str(tmp_path / "store"), *extra])
+        assert stopped.value.code == 2
+        captured = capsys.readouterr()
+        assert captured.out == "" and "--converter" in captured.err
+    assert not (tmp_path / "store").exists() or not any((tmp_path / "store").rglob("provenance.json"))
 
+
+def test_the_converter_named_is_the_converter_hashed(tmp_path):
     from types import SimpleNamespace
 
-    hashed = _ingest_hashed(SimpleNamespace(manifest=str(manifest), converter=CONVERTER), {})
-    assert hashed["converter"] == "ms-csv" and hashed["source_sha256"]
+    manifest = _repo(tmp_path, HEADER)
+    for name in ("ms-csv", "csv", "ir-spectra"):
+        hashed = _ingest_hashed(SimpleNamespace(manifest=str(manifest), converter=name), {})
+        assert hashed["converter"] == name and hashed["source_sha256"]
 
 
 def test_an_unknown_converter_is_refused_at_the_parser(tmp_path):

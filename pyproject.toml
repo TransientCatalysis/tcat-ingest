@@ -14,11 +14,12 @@ authors = [{ name = "A. J. Medford", email = "ajm@gatech.edu" }]
 # PyPI -- install them from git first (CI shows the order), or editable from a checkout.
 dependencies = [
     "tcat-tool-standard>=0.5",
-    "tcat-kinetics>=0.1",
 ]
 
 [project.optional-dependencies]
-fit = ["numpy"]
+# Kept so an install command naming it still works; this tool needs nothing
+# beyond the tool standard (the spectral container is read with the standard library).
+fit = []
 dev = ["pytest>=7"]
 
 [project.scripts]
