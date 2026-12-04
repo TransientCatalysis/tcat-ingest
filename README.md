@@ -9,7 +9,6 @@ A **tool spoke**: one CLI, `tcat-ingest`, implementing the declared tool `tcat-i
 ```bash
 pip install "git+https://github.com/TransientCatalysis/tcat-data-standard.git@main"
 pip install "git+https://github.com/TransientCatalysis/tcat-tool-standard.git@main"   # private: token
-pip install "git+https://github.com/TransientCatalysis/tcat-kinetics.git@main"
 pip install -e ".[fit,dev]"
 ```
 
@@ -18,13 +17,50 @@ tcat-ingest --version
 tcat-conform tcat-ingest --as tcat-ingest   # the gate
 ```
 
+## What the id covers
+
+The tool writes the manifest into the artifact as `dataset.json`, so the artifact id covers
+the manifest's content: edit the protocol, the channels, the provenance or any other field
+and the next ingest mints a new id (and everything computed from the old one is, correctly,
+stale). Two things are left out on purpose, by a deny-list in `cli.py`:
+
+- the free-text `notes` (of the dataset and of a file entry) -- prose for a reader, which no
+  tool computes from. The artifact keeps the notes of the first ingest; the data spoke's
+  record is the authority for prose;
+- where a file sits (`path`, `url`, `lfs_oid`, `uri`) -- the checksum says what the bytes
+  are, so a file moved to a host is the same dataset. Its name inside the artifact is hashed.
+
+Key order and whitespace never matter. `tcat-ingest --dry-run` prints the id a manifest
+would mint without writing anything.
+
+## Converters
+
+`--converter` is required: there is no default, because the converter is the claim the
+artifact makes about how its bytes were checked. It takes a name from the hub's
+`converters` registry, and the name is hashed.
+Each is a verified copy; they differ in what they check after the checksum:
+
+| converter | for | checked before copying |
+|---|---|---|
+| `ms-csv` | one mass-spectrometer export layout: a CSV with a time column per species | the checksum (a verified copy; nothing is converted) |
+| `csv` | a CSV that is already canonical | the header carries every declared channel column |
+| `ir-spectra` | a spectral container that is already canonical (one Zarr group in one ZIP, the layout `tcat-spectra` writes) | the ZIP's CRCs; the group and array metadata; every declared channel is an array; the declared shape and quantity are the container's |
+
+Every converter copies a file that is already canonical, so the manifest must describe a
+canonical-layer dataset: `layer: raw` or `layer: derived` is refused by field. Raw
+*quantities* (counts, single-beam intensities) in a tidy file with units and uncertainty per
+channel are the canonical layer; a raw-layer record describes an instrument file that stays
+in the data spoke.
+
+`ir-spectra` reads the container's metadata with the standard library, so this tool needs
+neither numpy nor zarr; it does not decode the chunk payloads.
+
 ## Where it came from
 
-Extracted from [`tcat-campaign-coox`](https://github.com/TransientCatalysis/tcat-campaign-coox) on
-2026-09-09 with its history (`git filter-repo`, so `git log --follow` reaches the commits that
-wrote each module under `tcat_coox/`). The CO-oxidation campaign that exercises it stays there,
-as the first **campaign** repository; the measurements that shaped this code are in that
-repository's history and in the project's `LESSONS.md`.
+Extracted on 2026-09-09, with its history (`git filter-repo`, so `git log --follow` reaches
+the commits that wrote each module under `tcat_coox/`), from the CO-oxidation campaign
+repository it was developed in. That campaign is private; the measurements that shaped this
+code stay with it.
 
 ## Contract
 

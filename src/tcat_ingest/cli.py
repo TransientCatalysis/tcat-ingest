@@ -1,24 +1,14 @@
-"""`tcat-ingest`: the CLI, split out of tcat_coox/tools.py on 2026-09-08 by call graph --
+"""`tcat-ingest`: the CLI, split out of a campaign's tools module on 2026-09-08 by call graph --
 every name here is reachable from this tool's registration and no other tool's.
 
-The original tools.py docstring, for the record:
+It is checked black-box against the hub's declaration:
 
----
-
-The three conforming commands this spoke provides.
-
-    tcat-ingest-coox     --manifest <dataset.json>      -> canonical artifact
-    tcat-calibrate-coox  --in RAW --in CAL              -> derived artifact
-    tcat-fit-coox        --in CONC [--in CONC ...]      -> uncertainty ensemble
-
-Each is checked black-box against the hub's declaration:
-
-    tcat-conform tcat-fit-coox --as tcat-fit
+    tcat-conform tcat-ingest --as tcat-ingest
 
 The contract obligations -- exactly one artifact id on stdout, deterministic
 ids, `--dry-run` that writes nothing, atomic commit, a provenance record -- are
 carried by the SDK's `Tool`. What is left here is the three things only this
-spoke knows: its flags, which of them enter the hash, and what to write.
+tool knows: its flags, which of them enter the hash, and what to write.
 """
 
 from __future__ import annotations
@@ -29,25 +19,63 @@ import shutil
 from pathlib import Path
 from tcat_ingest import __version__  # noqa: E402
 from tcat_tool.sdk.contract import RunContext, Tool, ToolError, entry_point
-from tcat_kinetics._cli import _short_name  # noqa: F401
+from tcat_tool.sdk import short_name
 
 #: This repository, stamped into every record this tool writes (not hashed:
 #: the identity is the source digest; this says where that source lives).
 SPOKE = "tcat-ingest"
 
 
-#: The default converter: the one every artifact minted before contract 0.7.0 was
-#: hashed with, so it stays the default and those ids stay what they were.
-CONVERTER = "ms-csv"
+#: There is no default converter. `ms-csv` used to be one, so an ingest that
+#: named nothing was hashed and recorded as a mass-spectrometer workbook whatever
+#: the file was (tcat-ingest#9 found a potentiostat CSV minted that way). The
+#: converter is the claim the artifact makes about how its bytes were checked, so
+#: the caller states it.
 
 #: The converters this spoke implements, from the hub's `converters` registry.
-#: `ms-csv`: one PSU MS workbook layout, the campaign this spoke grew out of.
+#: `ms-csv`: one mass-spectrometer workbook layout, from the campaign this spoke grew out of.
 #: `csv` (contract 0.7.0, tcat-ingest#9): a pass-through for a CSV that is
 #: already canonical -- a potentiostat, a flow meter, a thermocouple logger --
-#: whose header must carry every column the dataset's channels declare. Both copy
-#: the bytes verbatim after the checksum check; the registry value is hashed, so
-#: a non-MS record is no longer minted under an MS converter's name.
-CONVERTERS = ("ms-csv", "csv")
+#: whose header must carry every column the dataset's channels declare.
+#: `ir-spectra`: a pass-through for a spectral container that is already canonical
+#: (one Zarr group in one ZIP file, the layout `tcat-spectra` writes), whose
+#: structure is checked against the dataset's channels and declared shape.
+#: All three copy the bytes verbatim after the checksum check; the registry value
+#: is hashed, so a record is minted under the name of the check that was made.
+CONVERTERS = ("ms-csv", "csv", "ir-spectra")
+
+#: Dataset fields that describe the record to a READER and that no tool computes
+#: from. Everything NOT listed here enters the artifact id -- a deny-list, so a
+#: field added to the data standard later is hashed by default, and forgetting to
+#: list a new prose field costs a re-hash rather than a stale artifact.
+#:
+#: `notes` is the only entry, and the reason is its definition in the data
+#: standard: "free-text narrative", the one top-level field that carries no
+#: structure a program could read. A typo fixed in it should not re-mint a
+#: campaign. Every other field stays hashed, including the ones that look
+#: administrative: a derived dataset INHERITS `access_status`, `license` and
+#: `personnel`; `status_reason` qualifies a hashed `status`; `reaction_system`
+#: and `catalyst_family` are grouping keys a registry joins on; `extensions` is
+#: read by sensor models. When in doubt, a field is hashed.
+#:
+#: The cost of the one exception is stated in the declaration: the artifact's
+#: `dataset.json` carries the `notes` of the FIRST ingest, and the data spoke's
+#: own record is the authority for prose.
+DATASET_PROSE = frozenset({"notes"})
+
+#: Fields of one manifest entry that say WHERE the bytes are (or describe them
+#: in prose), not WHAT they are. A dataset whose file moved from the repository
+#: to a host is the same dataset -- the checksum proves it -- so a fetched run
+#: and a local run must mint one id. What the location DOES decide about the
+#: output is the file's name inside the artifact, and that is hashed in its
+#: place (`filename`).
+ENTRY_UNHASHED = frozenset({"path", "url", "lfs_oid", "uri", "notes"})
+
+#: Names this tool derives from the manifest or takes from its own flag. A
+#: `--param` of the same name would enter the hash in place of the derived
+#: value, while the run still read the flag and the manifest -- so the id would
+#: describe one computation and the artifact another. Refused by name.
+DERIVED = ("converter", "dataset_id", "source_sha256", "manifest")
 
 
 def _ingest_name(args, _inputs) -> str:
@@ -60,34 +88,101 @@ def _ingest_name(args, _inputs) -> str:
     import json as _json
 
     document = _json.loads(Path(args.manifest).read_text(encoding="utf-8"))
-    return _short_name(document.get("dataset_id", "dataset"))
+    return short_name(document.get("dataset_id", "dataset"))
 
 
 def _ingest_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--manifest", required=True, metavar="PATH",
                    help="dataset document to ingest (the one exception to "
                         "inputs-are-ids: this is what mints the first id)")
-    p.add_argument("--converter", default=CONVERTER, choices=CONVERTERS,
-                   help="converter from the hub's `converters` registry: `ms-csv` (a PSU "
-                        "MS workbook export; the default) or `csv` (a CSV that is already "
-                        "canonical, checked against the dataset's declared channels)")
+    p.add_argument("--converter", required=True, choices=CONVERTERS,
+                   help="REQUIRED; hashed. Converter from the hub's `converters` registry: "
+                        "`ms-csv` (a checksum-verified copy of one mass-spectrometer export "
+                        "layout, a CSV with a time column per species), `csv` (a CSV that is already "
+                        "canonical, checked against the dataset's declared channels) or "
+                        "`ir-spectra` (a spectral container that is already canonical: "
+                        "one Zarr group in one ZIP file, checked against the dataset's "
+                        "declared channels and shape)")
+
+
+def _entry_filename(entry: dict) -> str | None:
+    """The name the file will have inside the artifact, or None for an entry with
+    no location (which validation refuses in the run; a dry run still plans)."""
+    from types import SimpleNamespace
+
+    from tcat_tool.sdk.locate import filename_for
+
+    if not isinstance(entry, dict):
+        return None
+    try:
+        return filename_for(SimpleNamespace(
+            path=entry.get("path"), uri=entry.get("uri"), url=entry.get("url")))
+    except Exception:
+        return None
+
+
+def hashed_manifest(document: dict) -> dict:
+    """What of a dataset document enters the artifact id: everything but prose.
+
+    The tool writes the document into the artifact as `dataset.json`, so every
+    field of it is output. Hashing only the dataset id and the file checksums
+    let a manifest whose protocol, channels or provenance had been edited come
+    back from the cache as the OLD record under an id that looked right.
+
+    The top level is filtered by `DATASET_PROSE`; each file entry loses its
+    location and prose (`ENTRY_UNHASHED`) and gains the `filename` the location
+    implies. Key order and whitespace cannot matter: the value is a parsed
+    document, and the shared rule in `tcat_data.ids` sorts keys before hashing.
+    """
+    body = {k: v for k, v in document.items() if k not in DATASET_PROSE}
+    files = document.get("files")
+    if isinstance(files, list):
+        body["files"] = [
+            {**{k: v for k, v in entry.items() if k not in ENTRY_UNHASHED},
+             "filename": _entry_filename(entry)}
+            if isinstance(entry, dict) else entry
+            for entry in files
+        ]
+    return body
 
 
 def _ingest_hashed(args, params: dict) -> dict:
-    """Hash the converter, the dataset id, and the source checksums.
+    """Hash the converter and the manifest document's content.
 
-    The checksums are the point: two runs of this tool over the same manifest
-    must agree, and if the bytes under the manifest change the id must change
-    with them. Matches the hub's `ingest.tool.json` declaration exactly.
+    `manifest` is the document minus its prose (`hashed_manifest`): two runs of
+    this tool over the same record must agree wherever the file sits and however
+    its JSON is laid out, and a change to anything the record SAYS must change
+    the id. `dataset_id` and `source_sha256` are kept beside it although the body
+    contains both -- they are what a reader of a provenance record looks for
+    first. Matches the hub's `ingest.tool.json` declaration exactly.
     """
-    out = dict(params)
+    shadowed = [name for name in DERIVED if name in params]
+    if shadowed:
+        raise ToolError(
+            "--param " + ", ".join(shadowed) + ": this tool derives "
+            + ("that value" if len(shadowed) == 1 else "those values")
+            + " itself (`converter` from --converter, the rest from the manifest), "
+            "and a --param of the same name would be hashed in its place while the "
+            "run read the flag and the manifest. Pass --converter "
+            f"{{{','.join(CONVERTERS)}}}; edit the manifest to change the rest.")
+    # This tool reads NO --param key: everything it hashes comes from its flags and
+    # the manifest. Any other key would be hashed and ignored -- two ids for one
+    # computation -- so it is refused by name, before an id is computed. (Its own
+    # equivalent of the SDK's `known_parameters=()`, kept so a derived name gets
+    # the explanation above instead of a bare "unknown".)
+    if params:
+        raise ToolError(
+            "--param " + ", ".join(sorted(params)) + ": tcat-ingest reads no --param key "
+            "(the converter is --converter, everything else is the manifest's), so a "
+            "value would be hashed and ignored. Refused rather than minting a new id for "
+            "an unchanged computation.")
+    out = {}
     document = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
-    out.setdefault("converter", args.converter)
-    out.setdefault("dataset_id", document.get("dataset_id", "unknown"))
-    out.setdefault(
-        "source_sha256",
-        sorted(f["sha256"] for f in document.get("files", []) if "sha256" in f),
-    )
+    out["converter"] = args.converter
+    out["dataset_id"] = document.get("dataset_id", "unknown")
+    out["source_sha256"] = sorted(
+        f["sha256"] for f in document.get("files", []) if "sha256" in f)
+    out["manifest"] = hashed_manifest(document)
     return out
 
 
@@ -97,6 +192,7 @@ def _ingest(ctx: RunContext) -> None:
     ctx.log(f"ingesting {document.get('dataset_id')} from {manifest.name}")
 
     _validate_or_raise(document, "dataset")
+    _require_canonical(document)
 
     root = manifest.parent
     while root != root.parent and not (root / ".standard-version").exists():
@@ -118,9 +214,9 @@ def _ingest(ctx: RunContext) -> None:
         # than flag-gated on purpose: a `--fetch` flag would be a new parameter,
         # and a parameter that changes nothing about the OUTPUT must not be
         # hashed, so declaring one would mean explaining an exception. The
-        # location is not part of this tool's identity -- `_ingest_hashed` hashes
-        # the converter, the dataset id and the source checksums, and nothing
-        # about where the bytes came from -- so a fetched run and a local run
+        # location is not part of this tool's identity -- `hashed_manifest`
+        # drops each entry's location and keeps its checksum, size, format and
+        # the filename the location implies -- so a fetched run and a local run
         # mint the same id, which is the property the whole location design rests
         # on.
         from tcat_tool.sdk.locate import fetch_entry
@@ -140,11 +236,44 @@ def _ingest(ctx: RunContext) -> None:
 
     if ctx.args.converter == "csv":
         _check_declared_columns(source, document)
+    elif ctx.args.converter == "ir-spectra":
+        _check_spectral_container(source, document, entry)
     shutil.copy2(source, ctx.workdir / filename_for(_ME.from_dict(entry)))
     (ctx.workdir / "dataset.json").write_text(
         json.dumps(document, indent=2) + "\n", encoding="utf-8"
     )
     ctx.log(f"checksum verified; copied {source.name}")
+
+
+#: The layer this tool emits, as the hub's declaration says (`output.layer`).
+OUTPUT_LAYER = "canonical"
+
+
+def _require_canonical(document: dict) -> None:
+    """Refuse a manifest that does not describe a canonical-layer dataset.
+
+    The document is written into the artifact as it is, and every converter here
+    copies a file that is ALREADY canonical, so the layer the manifest declares
+    is the layer the artifact claims. The declaration says this tool emits the
+    canonical layer; a manifest that says `raw` or `derived` used to be ingested
+    all the same, and the mismatch surfaced one tool later, or not at all. The
+    standard's layers name the state of the container, not of the quantity: raw
+    counts in a tidy file with units and uncertainty per channel ARE canonical.
+    """
+    layer = document.get("layer")
+    if layer == OUTPUT_LAYER:
+        return
+    why = {
+        "raw": "A raw-layer record describes an instrument file as produced; it stays in "
+               "the data spoke. If the file is already tidy, with units and uncertainty "
+               "declared per channel, it is canonical (raw QUANTITIES live in the canonical "
+               "layer): say so in the manifest.",
+        "derived": "A derived dataset is regenerable by a tool from canonical data and a "
+                   "recorded chain; it is minted by that tool, not ingested.",
+    }.get(layer, "")
+    raise ToolError(
+        f"{document.get('dataset_id')}: layer is {layer!r}, and this tool emits the "
+        f"{OUTPUT_LAYER} layer by copying a file that is already canonical. {why}".rstrip())
 
 
 def _check_declared_columns(source: Path, document: dict) -> None:
@@ -174,6 +303,112 @@ def _check_declared_columns(source: Path, document: dict) -> None:
             "the ones the channels name; fix the header or the channels block.")
 
 
+#: The spectral container's layout, as `tcat_spectra.container` writes it: one
+#: Zarr (format 3) group in one ZIP file, its root attribute
+#: `tcat_spectra_layout` naming the layout version, and these arrays with these
+#: ranks. Repeated here rather than imported, on purpose: importing the
+#: spectroscopy library would fold its whole source into this tool's identity
+#: (a band-fitting fix would re-mint every mass-spectrometer ingest) and would
+#: make numpy and zarr install requirements of a tool that must install on a
+#: bare machine. Zarr metadata is JSON and a ZIP is in the standard library, so
+#: the structure can be read without either. A test writes a container with the
+#: library, where it is installed, and holds these constants to it.
+SPECTRA_LAYOUT = 1
+SPECTRA_ARRAYS = {"values": 2, "wavenumber_cm-1": 1, "frame": 1}
+
+
+def _check_spectral_container(source: Path, document: dict, entry: dict) -> None:
+    """What the `ir-spectra` pass-through checks beyond the checksum.
+
+    The file is a readable ZIP whose members pass their CRCs; it holds one Zarr
+    group of the known layout; the spectra, their axis and the frame index are
+    there with shapes that agree with each other; every channel the dataset
+    declares is an array in the group; and the shape and quantity the dataset
+    declares are the ones the container carries. Each refusal names the field.
+
+    What it does NOT check: the chunk payloads are not decoded -- that takes the
+    Zarr reader, which this tool does not depend on. Their bytes are covered by
+    the manifest's checksum and the ZIP's own CRCs, so a container that passes
+    here and fails to decode was written wrong, not damaged in transit.
+    """
+    import zipfile
+
+    def refuse(what: str) -> ToolError:
+        return ToolError(
+            f"{source.name}: {what}\nThe `ir-spectra` converter copies a spectral "
+            "container that is already canonical (the layout tcat-spectra writes); "
+            "it does not convert an instrument export. Convert in the data spoke "
+            "first, or fix the manifest.")
+
+    if entry.get("format") != "zarr":
+        raise refuse(f"files[0].format is {entry.get('format')!r}; the `ir-spectra` "
+                     "converter takes a Zarr container, which a manifest declares "
+                     "as format `zarr`.")
+    if not zipfile.is_zipfile(source):
+        raise refuse("not a ZIP file; the container is one Zarr group in one ZIP.")
+    with zipfile.ZipFile(source) as zf:
+        damaged = zf.testzip()
+        if damaged is not None:
+            raise refuse(f"member {damaged!r} fails its CRC.")
+        members = set(zf.namelist())
+
+        def metadata(name: str) -> dict:
+            member = f"{name}/zarr.json" if name else "zarr.json"
+            if member not in members:
+                raise refuse(
+                    f"no {member!r} member: "
+                    + (f"the array `{name}` is missing." if name
+                       else "not a Zarr format-3 group at the ZIP's root."))
+            try:
+                return json.loads(zf.read(member).decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise refuse(f"{member!r} is not JSON ({exc}).") from None
+
+        root = metadata("")
+        if root.get("zarr_format") != 3 or root.get("node_type") != "group":
+            raise refuse("the root `zarr.json` is not a Zarr format-3 group "
+                         f"(zarr_format {root.get('zarr_format')!r}, node_type "
+                         f"{root.get('node_type')!r}).")
+        layout = (root.get("attributes") or {}).get("tcat_spectra_layout")
+        if layout != SPECTRA_LAYOUT:
+            raise refuse(f"root attribute `tcat_spectra_layout` is {layout!r}; this "
+                         f"tool knows layout {SPECTRA_LAYOUT}.")
+
+        shapes: dict[str, list] = {}
+        for name, rank in SPECTRA_ARRAYS.items():
+            meta = metadata(name)
+            shape = meta.get("shape")
+            if meta.get("node_type") != "array" or not isinstance(shape, list) \
+                    or len(shape) != rank:
+                raise refuse(f"`{name}` must be a rank-{rank} array; its metadata "
+                             f"says node_type {meta.get('node_type')!r}, shape {shape!r}.")
+            shapes[name] = shape
+        n_frames, n_axis = shapes["values"]
+        if shapes["frame"] != [n_frames] or shapes["wavenumber_cm-1"] != [n_axis]:
+            raise refuse(
+                f"`values` has shape {shapes['values']} but `frame` has "
+                f"{shapes['frame']} and `wavenumber_cm-1` has "
+                f"{shapes['wavenumber_cm-1']}; the spectra are [frame, wavenumber].")
+        quantity = (metadata("values").get("attributes") or {}).get("quantity")
+        if not isinstance(quantity, str) or not quantity:
+            raise refuse("`values` carries no `quantity` attribute, so nothing says "
+                         "what the spectra are.")
+
+        channels = document.get("channels") or {}
+        absent = [name for name in channels if f"{name}/zarr.json" not in members]
+        if absent:
+            raise refuse("the dataset declares channel(s) the container has no array "
+                         f"for: {', '.join(absent)}. A Zarr dataset's channels are "
+                         "keyed by array name.")
+        declared = (channels.get("values") or {}).get("quantity")
+        if declared is not None and declared != quantity:
+            raise refuse(f"channels.values.quantity is {declared!r} but the container's "
+                         f"`values` array says {quantity!r}.")
+        if "shape" in entry and list(entry["shape"]) != shapes["values"]:
+            raise refuse(f"files[0].shape is {list(entry['shape'])} but the container's "
+                         f"`values` array has shape {shapes['values']}.")
+
+
 def _validate_or_raise(document, kind):
     from tcat_data import validate_dataset
 
@@ -201,12 +436,16 @@ INGEST = Tool(
     version=__version__,
     # The tcat-* libraries whose source is part of this tool's identity. Declared,
     # and a test asserts the declaration covers the measured import closure.
-    libraries=("tcat_kinetics",),  # only for the shared CLI helpers in tcat_kinetics._cli
+    libraries=(),
     name="tcat-ingest",
     prefix="canon",
-    help="Ingest a dataset's raw file into a canonical artifact through a declared "
-         "converter (`ms-csv`, a PSU MS workbook export, or `csv`, a CSV that is already "
-         "canonical), verifying the manifest's checksum first.",
+    help="Ingest a dataset's file into a canonical artifact through a declared converter, "
+         "named with the REQUIRED --converter (`ms-csv`, a checksum-verified copy of one "
+         "mass-spectrometer export layout; `csv`, a CSV that is already canonical; or "
+         "`ir-spectra`, a spectral container that is already canonical), verifying the "
+         "manifest's checksum first. "
+         "The id covers the manifest's content: every field but its free-text `notes` "
+         "and each file's location.",
     run=_ingest,
     min_inputs=0,
     max_inputs=0,
@@ -215,7 +454,8 @@ INGEST = Tool(
     artifact_name=_ingest_name,
     default_durability="durable",
     notes="Verifies the manifest's checksum before copying; `csv` also checks the header "
-          "against the declared channels.",
+          "against the declared channels, and `ir-spectra` the container's structure "
+          "against the declared channels and shape.",
 )
 
 
