@@ -40,9 +40,13 @@ SPOKE = "tcat-ingest"
 #: `ir-spectra`: a pass-through for a spectral container that is already canonical
 #: (one Zarr group in one ZIP file, the layout `tcat-spectra` writes), whose
 #: structure is checked against the dataset's channels and declared shape.
-#: All three copy the bytes verbatim after the checksum check; the registry value
+#: `xas`: a pass-through for an XAS sweep stack that is already canonical (one Zarr
+#: group in one ZIP, the layout `tcat-xafs` writes: detector channels per sweep and
+#: energy, a time per point), checked against the dataset's channels and shape. The
+#: data spoke packs the beamline's files; nothing here reads a beamline format.
+#: All four copy the bytes verbatim after the checksum check; the registry value
 #: is hashed, so a record is minted under the name of the check that was made.
-CONVERTERS = ("ms-csv", "csv", "ir-spectra")
+CONVERTERS = ("ms-csv", "csv", "ir-spectra", "xas")
 
 #: Dataset fields that describe the record to a READER and that no tool computes
 #: from. Everything NOT listed here enters the artifact id -- a deny-list, so a
@@ -99,10 +103,11 @@ def _ingest_arguments(p: argparse.ArgumentParser) -> None:
                    help="REQUIRED; hashed. Converter from the hub's `converters` registry: "
                         "`ms-csv` (a checksum-verified copy of one mass-spectrometer export "
                         "layout, a CSV with a time column per species), `csv` (a CSV that is already "
-                        "canonical, checked against the dataset's declared channels) or "
+                        "canonical, checked against the dataset's declared channels), "
                         "`ir-spectra` (a spectral container that is already canonical: "
                         "one Zarr group in one ZIP file, checked against the dataset's "
-                        "declared channels and shape)")
+                        "declared channels and shape) or `xas` (an XAS sweep stack that is "
+                        "already canonical, the layout tcat-xafs writes, checked the same way)")
 
 
 def _entry_filename(entry: dict) -> str | None:
@@ -238,6 +243,8 @@ def _ingest(ctx: RunContext) -> None:
         _check_declared_columns(source, document)
     elif ctx.args.converter == "ir-spectra":
         _check_spectral_container(source, document, entry)
+    elif ctx.args.converter == "xas":
+        _check_xas_container(source, document, entry)
     shutil.copy2(source, ctx.workdir / filename_for(_ME.from_dict(entry)))
     (ctx.workdir / "dataset.json").write_text(
         json.dumps(document, indent=2) + "\n", encoding="utf-8"
@@ -409,6 +416,95 @@ def _check_spectral_container(source: Path, document: dict, entry: dict) -> None
                          f"`values` array has shape {shapes['values']}.")
 
 
+#: The XAS sweep-stack layout this tool knows. The writer is `tcat_xafs.container`;
+#: this tool does not depend on that library (installing it would pull numpy and
+#: zarr into an ingest step that needs neither), so these constants are held to it
+#: by the test that ingests a container the library wrote.
+XAS_LAYOUT = "tcat-xafs/me-xas-sweeps/1"
+XAS_ARRAYS = {"energy_eV": 1, "time_s": 2, "sweep_direction": 1, "scan_index": 1, "i0": 2}
+XAS_OPTIONAL = ("it", "ir", "iff")
+
+
+def _check_xas_container(source: Path, document: dict, entry: dict) -> None:
+    """What the `xas` pass-through checks beyond the checksum.
+
+    A readable ZIP whose members pass their CRCs; one Zarr format-3 group whose
+    `layout` attribute is the sweep-stack layout; `energy_eV`, `time_s`, `i0`,
+    `sweep_direction` and `scan_index` present with shapes that agree (every
+    detector channel and the time are [sweep, energy]); every channel the dataset
+    declares is an array in the group; and `files[0].shape`, if given, is the
+    [sweep, energy] shape. Each refusal names the field. Chunk payloads are not
+    decoded (no Zarr reader here); the checksum and the ZIP's CRCs cover them.
+    """
+    import zipfile
+
+    def refuse(what: str) -> ToolError:
+        return ToolError(
+            f"{source.name}: {what}\nThe `xas` converter copies an XAS sweep stack that "
+            "is already canonical (the layout tcat-xafs writes); it does not read a "
+            "beamline export. Pack the run in the data spoke first, or fix the manifest.")
+
+    if entry.get("format") != "zarr":
+        raise refuse(f"files[0].format is {entry.get('format')!r}; the `xas` converter "
+                     "takes a Zarr container, which a manifest declares as format `zarr`.")
+    if not zipfile.is_zipfile(source):
+        raise refuse("not a ZIP file; the container is one Zarr group in one ZIP.")
+    with zipfile.ZipFile(source) as zf:
+        damaged = zf.testzip()
+        if damaged is not None:
+            raise refuse(f"member {damaged!r} fails its CRC.")
+        members = set(zf.namelist())
+
+        def metadata(name: str) -> dict:
+            member = f"{name}/zarr.json" if name else "zarr.json"
+            if member not in members:
+                raise refuse(f"no {member!r} member: "
+                             + (f"the array `{name}` is missing." if name
+                                else "not a Zarr format-3 group at the ZIP's root."))
+            try:
+                return json.loads(zf.read(member).decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise refuse(f"{member!r} is not JSON ({exc}).") from None
+
+        root = metadata("")
+        if root.get("zarr_format") != 3 or root.get("node_type") != "group":
+            raise refuse("the root `zarr.json` is not a Zarr format-3 group.")
+        layout = (root.get("attributes") or {}).get("layout")
+        if layout != XAS_LAYOUT:
+            raise refuse(f"root attribute `layout` is {layout!r}; this tool knows {XAS_LAYOUT!r}.")
+
+        shapes: dict[str, list] = {}
+        wanted = dict(XAS_ARRAYS)
+        wanted.update({c: 2 for c in XAS_OPTIONAL if f"{c}/zarr.json" in members})
+        for name, rank in wanted.items():
+            meta = metadata(name)
+            shape = meta.get("shape")
+            if meta.get("node_type") != "array" or not isinstance(shape, list) or len(shape) != rank:
+                raise refuse(f"`{name}` must be a rank-{rank} array; its metadata says "
+                             f"node_type {meta.get('node_type')!r}, shape {shape!r}.")
+            shapes[name] = shape
+        n_sweep, n_e = shapes["time_s"]
+        if shapes["energy_eV"] != [n_e]:
+            raise refuse(f"`time_s` has shape {shapes['time_s']} but `energy_eV` has "
+                         f"{shapes['energy_eV']}; time is [sweep, energy].")
+        for name in ("sweep_direction", "scan_index"):
+            if shapes[name] != [n_sweep]:
+                raise refuse(f"`{name}` has shape {shapes[name]}; it must be [{n_sweep}], one per sweep.")
+        for name in ["i0", *[c for c in XAS_OPTIONAL if c in shapes]]:
+            if shapes[name] != [n_sweep, n_e]:
+                raise refuse(f"channel `{name}` has shape {shapes[name]}; every detector channel "
+                             f"is [sweep, energy] = {[n_sweep, n_e]}.")
+
+        channels = document.get("channels") or {}
+        absent = [name for name in channels if f"{name}/zarr.json" not in members]
+        if absent:
+            raise refuse("the dataset declares channel(s) the container has no array for: "
+                         f"{', '.join(absent)}. A Zarr dataset's channels are keyed by array name.")
+        if "shape" in entry and list(entry["shape"]) != [n_sweep, n_e]:
+            raise refuse(f"files[0].shape is {list(entry['shape'])} but the container is "
+                         f"[sweep, energy] = {[n_sweep, n_e]}.")
+
+
 def _validate_or_raise(document, kind):
     from tcat_data import validate_dataset
 
@@ -441,8 +537,9 @@ INGEST = Tool(
     prefix="canon",
     help="Ingest a dataset's file into a canonical artifact through a declared converter, "
          "named with the REQUIRED --converter (`ms-csv`, a checksum-verified copy of one "
-         "mass-spectrometer export layout; `csv`, a CSV that is already canonical; or "
-         "`ir-spectra`, a spectral container that is already canonical), verifying the "
+         "mass-spectrometer export layout; `csv`, a CSV that is already canonical; "
+         "`ir-spectra`, a spectral container that is already canonical; or `xas`, an XAS "
+         "sweep stack that is already canonical), verifying the "
          "manifest's checksum first. "
          "The id covers the manifest's content: every field but its free-text `notes` "
          "and each file's location.",
