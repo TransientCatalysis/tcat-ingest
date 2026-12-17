@@ -77,7 +77,7 @@ def test_the_converter_named_is_the_converter_hashed(tmp_path):
     from types import SimpleNamespace
 
     manifest = _repo(tmp_path, HEADER)
-    for name in ("ms-csv", "csv", "ir-spectra"):
+    for name in ("ms-csv", "csv", "ir-spectra", "xas"):
         hashed = _ingest_hashed(SimpleNamespace(manifest=str(manifest), converter=name), {})
         assert hashed["converter"] == name and hashed["source_sha256"]
 
@@ -86,4 +86,4 @@ def test_an_unknown_converter_is_refused_at_the_parser(tmp_path):
     manifest = _repo(tmp_path, HEADER)
     with pytest.raises(SystemExit):
         INGEST.main(["--manifest", str(manifest), "--store", str(tmp_path / "store"),
-                     "--converter", "xas"])
+                     "--converter", "tem"])

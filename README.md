@@ -45,6 +45,7 @@ Each is a verified copy; they differ in what they check after the checksum:
 | `ms-csv` | one mass-spectrometer export layout: a CSV with a time column per species | the checksum (a verified copy; nothing is converted) |
 | `csv` | a CSV that is already canonical | the header carries every declared channel column |
 | `ir-spectra` | a spectral container that is already canonical (one Zarr group in one ZIP, the layout `tcat-spectra` writes) | the ZIP's CRCs; the group and array metadata; every declared channel is an array; the declared shape and quantity are the container's |
+| `xas` | an XAS sweep stack that is already canonical (one Zarr group in one ZIP, the layout `tcat-xafs` writes: detector channels and a time per point, [sweep, energy]) | the ZIP's CRCs; the `layout` attribute; energy, time, i0 and every detector channel present with agreeing shapes; every declared channel is an array; the declared shape is [sweep, energy] |
 
 Every converter copies a file that is already canonical, so the manifest must describe a
 canonical-layer dataset: `layer: raw` or `layer: derived` is refused by field. Raw
@@ -52,7 +53,7 @@ canonical-layer dataset: `layer: raw` or `layer: derived` is refused by field. R
 channel are the canonical layer; a raw-layer record describes an instrument file that stays
 in the data spoke.
 
-`ir-spectra` reads the container's metadata with the standard library, so this tool needs
+`ir-spectra` and `xas` read the container's metadata with the standard library, so this tool needs
 neither numpy nor zarr; it does not decode the chunk payloads.
 
 ## Where it came from
